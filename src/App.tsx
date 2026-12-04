@@ -178,12 +178,32 @@ export default function App() {
 
   async function handleAddDownload(e: React.FormEvent) {
     e.preventDefault();
-    if (!newUrl.trim()) return;
+    const trimmed = newUrl.trim();
+    if (!trimmed) return;
+
+    // Auto-route video/social URLs to Video Downloader instead of downloading raw HTML
+    if (/^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|vimeo\.com|dailymotion\.com|reddit\.com)\//i.test(trimmed)) {
+      setTab("media");
+      setMediaUrl(trimmed);
+      setNewUrl("");
+      setMediaError(null);
+      setExtractingMedia(true);
+      try {
+        const info = await invoke<MediaInfo>("extract_media_info", { url: trimmed });
+        setMediaInfo(info);
+      } catch (err) {
+        setMediaError(String(err));
+      } finally {
+        setExtractingMedia(false);
+      }
+      return;
+    }
+
     setDlError(null);
     setAddingDl(true);
     try {
       await invoke("enqueue_download", {
-        url: newUrl.trim(),
+        url: trimmed,
         filename: newFilename.trim() || null,
         priority: newPriority,
       });

@@ -112,7 +112,7 @@ impl DownloadScheduler {
         let adapters = this.network.active_download_adapters();
         let conns = *this.max_conns_per_adapter.lock();
 
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let db_progress = this.db.clone();
             let ev_cb = on_event.clone();
             let mut rec_mut = rec.clone();

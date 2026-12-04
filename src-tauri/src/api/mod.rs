@@ -150,7 +150,7 @@ async fn add_batch(
 }
 
 pub fn start_local_api(state: ApiState, port: u16) {
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         let app = Router::new()
             .route("/health", get(health))
             .route("/api/v1/downloads", post(add_download).options(options_handler))

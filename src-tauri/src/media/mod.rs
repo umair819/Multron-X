@@ -301,9 +301,10 @@ impl MediaManager {
         self.tokens.lock().insert(id.clone(), cancel.clone());
 
         let this = self.clone();
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let mut cmd = Self::cmd_for(&ytdlp);
             cmd.arg("--newline").arg("--no-warnings");
+            let has_ffmpeg = ffmpeg.is_some();
             if let Some(ff) = ffmpeg {
                 if let Some(parent) = ff.parent() {
                     cmd.arg("--ffmpeg-location").arg(parent);
@@ -313,11 +314,21 @@ impl MediaManager {
                 cmd.arg("--source-address").arg(ip);
             }
             if audio_only {
-                cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "0"]);
+                if has_ffmpeg {
+                    cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "0"]);
+                } else {
+                    cmd.args(["-f", "ba/b"]);
+                }
             } else if !format_spec.trim().is_empty() {
-                cmd.arg("-f").arg(&format_spec);
-            } else {
+                if !has_ffmpeg && format_spec == "bv*+ba/b" {
+                    cmd.args(["-f", "b[ext=mp4]/b"]);
+                } else {
+                    cmd.arg("-f").arg(&format_spec);
+                }
+            } else if has_ffmpeg {
                 cmd.args(["-f", "bv*+ba/b"]);
+            } else {
+                cmd.args(["-f", "b[ext=mp4]/b"]);
             }
             if include_subtitles {
                 cmd.args(["--write-subs", "--sub-langs", "en.*,ur"]);

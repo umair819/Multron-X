@@ -162,7 +162,7 @@ async fn extract_media_info(state: State<'_, AppState>, url: String) -> Result<M
 }
 
 #[tauri::command]
-fn start_media_download(
+async fn start_media_download(
     state: State<'_, AppState>,
     url: String,
     title: String,
