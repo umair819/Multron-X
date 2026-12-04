@@ -345,22 +345,27 @@ export default function App() {
           </nav>
         </div>
 
-        <div className="glass-card rounded-2xl p-3.5 space-y-2 text-xs">
-          <div className="flex items-center justify-between text-slate-400">
-            <span>Active Adapters</span>
-            <span className="font-bold text-emerald-400">{summary?.activeAdapters ?? 0}</span>
+        <div className="space-y-3">
+          <div className="glass-card rounded-2xl p-3.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between text-slate-400">
+              <span>Active Adapters</span>
+              <span className="font-bold text-emerald-400">{summary?.activeAdapters ?? 0}</span>
+            </div>
+            <div className="flex items-center justify-between text-slate-400">
+              <span>Live Down</span>
+              <span className="font-mono font-semibold text-sky-300">
+                {formatSpeedBps(summary?.totalDownloadBps ?? 0)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-slate-400">
+              <span>Live Up</span>
+              <span className="font-mono font-semibold text-violet-300">
+                {formatSpeedBps(summary?.totalUploadBps ?? 0)}
+              </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between text-slate-400">
-            <span>Live Down</span>
-            <span className="font-mono font-semibold text-sky-300">
-              {formatSpeedBps(summary?.totalDownloadBps ?? 0)}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-slate-400">
-            <span>Live Up</span>
-            <span className="font-mono font-semibold text-violet-300">
-              {formatSpeedBps(summary?.totalUploadBps ?? 0)}
-            </span>
+          <div className="text-center text-[11px] text-slate-500 font-medium">
+            Powered by <span className="text-sky-400 font-semibold">TechBrain</span>
           </div>
         </div>
       </aside>
@@ -1040,6 +1045,7 @@ export default function App() {
 
               <div className="pt-4 border-t border-slate-800 text-xs text-slate-400 space-y-1">
                 <div className="font-bold text-white">Multron X v0.1.0</div>
+                <div className="text-sky-400 font-semibold">Developed by TechBrain</div>
                 <div>Licensed under GPL-3.0-or-later.</div>
                 <div>Built with components/concepts from Conflux (MIT/Apache-2.0) and Multron Download Manager (GPL-3.0-or-later).</div>
               </div>
