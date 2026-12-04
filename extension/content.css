@@ -1,0 +1,16 @@
+.multronx-float-btn {
+  background: linear-gradient(135deg, #0ea5e9, #22d3ee);
+  color: #020617;
+  border: none;
+  border-radius: 9999px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-left: 8px;
+  box-shadow: 0 4px 14px rgba(14, 165, 233, 0.35);
+  z-index: 99999;
+}
+.multronx-float-btn:hover {
+  filter: brightness(1.1);
+}

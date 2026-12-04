@@ -1,0 +1,17 @@
+# Dependencies & Build Artifacts
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Cloned upstream reference repos
+sources/
+
+# Local runtime & database files
+*.db
+*.db-wal
+*.db-shm
+*.log
+.DS_Store
+Thumbs.db
+tsconfig.tsbuildinfo
