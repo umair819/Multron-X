@@ -1,4 +1,7 @@
+use crate::database::{Database, DownloadRecord};
+use crate::downloader::sanitize_filename;
 use anyhow::{anyhow, bail, Context, Result};
+use chrono::Utc;
 use futures_util::StreamExt;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -71,15 +74,17 @@ pub struct MediaDownloadTask {
 
 pub struct MediaManager {
     tools_dir: PathBuf,
+    db: Arc<Database>,
     tasks: Mutex<Vec<MediaDownloadTask>>,
     tokens: Mutex<HashMap<String, CancellationToken>>,
 }
 
 impl MediaManager {
-    pub fn new(tools_dir: PathBuf) -> Arc<Self> {
+    pub fn new(tools_dir: PathBuf, db: Arc<Database>) -> Arc<Self> {
         let _ = std::fs::create_dir_all(&tools_dir);
         Arc::new(Self {
             tools_dir,
+            db,
             tasks: Mutex::new(Vec::new()),
             tokens: Mutex::new(HashMap::new()),
         })
@@ -296,6 +301,29 @@ impl MediaManager {
         std::fs::create_dir_all(&save_dir)?;
 
         let id = uuid::Uuid::new_v4().to_string();
+        let clean_title = sanitize_filename(&title);
+        let initial_path = save_dir.join(&clean_title);
+        let now = Utc::now().timestamp();
+        let _ = self.db.upsert_download(&DownloadRecord {
+            id: id.clone(),
+            url: url.clone(),
+            filename: clean_title,
+            save_path: initial_path.to_string_lossy().into_owned(),
+            category: "media".into(),
+            status: "downloading".into(),
+            priority: 2,
+            total_bytes: 0,
+            downloaded_bytes: 0,
+            speed_bps: 0,
+            supports_ranges: false,
+            adapters_used: "[\"yt-dlp\"]".into(),
+            sha256: None,
+            error: None,
+            headers_json: None,
+            created_at: now,
+            updated_at: now,
+        });
+
         let task = MediaDownloadTask {
             id: id.clone(),
             url: url.clone(),
@@ -354,6 +382,7 @@ impl MediaManager {
             if include_subtitles {
                 cmd.args(["--write-subs", "--sub-langs", "en.*,ur"]);
             }
+            cmd.args(["--print", "after_move:__MX_FILE__:%(filepath)s"]);
             cmd.arg("-P").arg(&save_dir).arg(&url);
             cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
@@ -384,6 +413,7 @@ impl MediaManager {
                 collected.join(" | ")
             });
 
+            let mut resolved_filepath: Option<String> = None;
             if let Some(out) = stdout {
                 let mut lines = BufReader::new(out).lines();
                 loop {
@@ -395,7 +425,22 @@ impl MediaManager {
                         l = lines.next_line() => l,
                     };
                     let Ok(Some(line)) = next else { break; };
-                    if line.contains("[download]") && line.contains('%') {
+                    if let Some(fp) = line.strip_prefix("__MX_FILE__:") {
+                        let clean_fp = fp.trim().to_string();
+                        if !clean_fp.is_empty() {
+                            resolved_filepath = Some(clean_fp);
+                        }
+                    } else if let Some(dest) = line.strip_prefix("[download] Destination:") {
+                        let clean_dest = dest.trim().to_string();
+                        if !clean_dest.is_empty() {
+                            resolved_filepath = Some(clean_dest);
+                        }
+                    } else if let Some(rest) = line.strip_prefix("[Merger] Merging formats into \"") {
+                        let clean_m = rest.trim_end_matches('"').trim().to_string();
+                        if !clean_m.is_empty() {
+                            resolved_filepath = Some(clean_m);
+                        }
+                    } else if line.contains("[download]") && line.contains('%') {
                         if let Some(pct) = parse_pct(&line) {
                             let mut tasks = this.tasks.lock();
                             if let Some(t) = tasks.iter_mut().find(|x| x.id == id) {
@@ -407,6 +452,12 @@ impl MediaManager {
                                     t.eta_text = eta.trim().to_string();
                                 }
                             }
+                            if let Ok(Some(mut rec)) = this.db.get_download(&id) {
+                                rec.downloaded_bytes = pct.round() as u64;
+                                rec.total_bytes = 100;
+                                rec.updated_at = Utc::now().timestamp();
+                                let _ = this.db.upsert_download(&rec);
+                            }
                         }
                     }
                 }
@@ -415,22 +466,51 @@ impl MediaManager {
             let status = child.wait().await;
             let stderr_msg = err_handle.await.unwrap_or_default();
             this.tokens.lock().remove(&id);
-            let mut tasks = this.tasks.lock();
-            if let Some(t) = tasks.iter_mut().find(|x| x.id == id) {
-                if cancel.is_cancelled() {
-                    t.status = "cancelled".into();
-                } else if matches!(status, Ok(s) if s.success()) {
-                    t.status = "completed".into();
-                    t.percent = 100.0;
-                    t.error = None;
-                } else {
-                    t.status = "failed".into();
-                    t.error = Some(if stderr_msg.is_empty() {
-                        "yt-dlp exited with an error".into()
+            let mut final_status = "failed".to_string();
+            let mut final_err: Option<String> = None;
+            {
+                let mut tasks = this.tasks.lock();
+                if let Some(t) = tasks.iter_mut().find(|x| x.id == id) {
+                    if cancel.is_cancelled() {
+                        t.status = "cancelled".into();
+                        final_status = "cancelled".into();
+                    } else if matches!(status, Ok(s) if s.success()) {
+                        t.status = "completed".into();
+                        t.percent = 100.0;
+                        t.error = None;
+                        final_status = "completed".into();
                     } else {
-                        stderr_msg
-                    });
+                        t.status = "failed".into();
+                        let msg = if stderr_msg.is_empty() {
+                            "yt-dlp exited with an error".into()
+                        } else {
+                            stderr_msg
+                        };
+                        t.error = Some(msg.clone());
+                        final_err = Some(msg);
+                    }
                 }
+            }
+
+            if let Ok(Some(mut rec)) = this.db.get_download(&id) {
+                rec.status = final_status.clone();
+                rec.speed_bps = 0;
+                rec.error = final_err;
+                if let Some(fp) = resolved_filepath {
+                    let p = PathBuf::from(&fp);
+                    if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
+                        rec.filename = fname.to_string();
+                    }
+                    rec.save_path = fp.clone();
+                    if let Ok(meta) = std::fs::metadata(&p) {
+                        rec.total_bytes = meta.len();
+                        rec.downloaded_bytes = meta.len();
+                    }
+                } else if final_status == "completed" {
+                    rec.downloaded_bytes = rec.total_bytes;
+                }
+                rec.updated_at = Utc::now().timestamp();
+                let _ = this.db.upsert_download(&rec);
             }
         });
 

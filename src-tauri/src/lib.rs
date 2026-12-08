@@ -244,6 +244,48 @@ fn set_torrent_adapter(state: State<'_, AppState>, iface: Option<String>) {
 }
 
 #[tauri::command]
+fn open_path_in_explorer(path: String, select_file: bool) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    #[cfg(windows)]
+    {
+        if select_file && p.is_file() {
+            std::process::Command::new("explorer")
+                .args(["/select,", &path])
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        let dir = if p.is_dir() {
+            p
+        } else {
+            p.parent().map(|x| x.to_path_buf()).unwrap_or(p)
+        };
+        std::process::Command::new("explorer")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (p, select_file);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn open_downloaded_file(app: AppHandle, path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if !p.exists() {
+        return Err("File does not exist on disk yet".into());
+    }
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_browser_bridge_info(state: State<'_, AppState>) -> BrowserBridgeInfo {
     default_bridge_info(state.bridge_port, state.bridge_token.clone(), true)
 }
@@ -385,7 +427,7 @@ pub fn run() {
 
             let network = NetworkManager::new();
             let scheduler = DownloadScheduler::new(db.clone(), network.clone(), saved_dir.clone());
-            let media = MediaManager::new(app_data.join("tools"));
+            let media = MediaManager::new(app_data.join("tools"), db.clone());
             let torrent = TorrentManager::new(saved_dir.join("Torrents"), app_data.join("torrent_state"));
             let on_progress = emit_progress_factory(app.handle().clone());
 
@@ -444,6 +486,8 @@ pub fn run() {
             resume_torrent,
             remove_torrent,
             set_torrent_adapter,
+            open_path_in_explorer,
+            open_downloaded_file,
             get_browser_bridge_info,
             resolve_cloud_transfer,
             start_cloud_download,

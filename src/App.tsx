@@ -10,9 +10,11 @@ import {
   CloudDownload,
   Copy,
   Download,
+  ExternalLink,
   FolderOpen,
   Globe,
   HardDriveDownload,
+  Info,
   KeyRound,
   Layers,
   Magnet,
@@ -27,6 +29,7 @@ import {
   Trash2,
   Video,
   Wifi,
+  X,
   AlertTriangle,
   Cable,
 } from "lucide-react";
@@ -85,6 +88,13 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [dlError, setDlError] = useState<string | null>(null);
   const [addingDl, setAddingDl] = useState(false);
+  const [selectedDownloadId, setSelectedDownloadId] = useState<string | null>(null);
+  const [copiedDetailUrl, setCopiedDetailUrl] = useState(false);
+  const [detailActionError, setDetailActionError] = useState<string | null>(null);
+  const selectedDownload = useMemo(
+    () => downloads.find((d) => d.id === selectedDownloadId) ?? null,
+    [downloads, selectedDownloadId]
+  );
 
   // Media UI state
   const [mediaTools, setMediaTools] = useState<MediaToolsStatus | null>(null);
@@ -649,16 +659,61 @@ export default function App() {
                   }
                 })();
                 return (
-                  <div key={d.id} className="glass-card rounded-2xl p-4 space-y-2.5">
+                  <div
+                    key={d.id}
+                    onClick={() => {
+                      setDetailActionError(null);
+                      setSelectedDownloadId(d.id);
+                    }}
+                    className={`glass-card rounded-2xl p-4 space-y-2.5 cursor-pointer transition hover:border-sky-500/40 ${
+                      selectedDownloadId === d.id ? "border-sky-400/60 ring-1 ring-sky-400/30" : ""
+                    }`}
+                  >
                     <div className="flex items-start justify-between gap-4">
                       <div className="min-w-0">
-                        <div className="font-semibold text-sm text-white truncate">{d.filename}</div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-sm text-white truncate">{d.filename}</span>
+                          <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-md bg-slate-800 text-slate-300 shrink-0">
+                            {d.category}
+                          </span>
+                        </div>
                         <div className="text-[11px] text-slate-400 truncate">{d.savePath}</div>
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {d.status === "completed" && d.savePath && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              invoke("open_downloaded_file", { path: d.savePath }).catch((err) =>
+                                setDlError(String(err))
+                              );
+                            }}
+                            className="p-2 rounded-lg bg-slate-800 hover:bg-emerald-950/70 text-emerald-300 cursor-pointer"
+                            title="Open File"
+                          >
+                            <ExternalLink className="w-4 h-4" />
+                          </button>
+                        )}
+                        {d.savePath && (
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              invoke("open_path_in_explorer", { path: d.savePath, selectFile: true }).catch(
+                                (err) => setDlError(String(err))
+                              );
+                            }}
+                            className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 cursor-pointer"
+                            title="Open Folder"
+                          >
+                            <FolderOpen className="w-4 h-4" />
+                          </button>
+                        )}
                         {d.status === "downloading" ? (
                           <button
-                            onClick={() => invoke("pause_download", { id: d.id }).then(refreshAll)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              invoke("pause_download", { id: d.id }).then(refreshAll);
+                            }}
                             className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 cursor-pointer"
                             title="Pause"
                           >
@@ -666,15 +721,38 @@ export default function App() {
                           </button>
                         ) : d.status !== "completed" ? (
                           <button
-                            onClick={() => invoke("resume_download", { id: d.id }).then(refreshAll)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (d.category === "media") {
+                                setMediaUrl(d.url);
+                                setTab("media");
+                              } else {
+                                invoke("resume_download", { id: d.id }).then(refreshAll);
+                              }
+                            }}
                             className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 cursor-pointer"
-                            title="Resume / Retry"
+                            title={d.category === "media" ? "Re-open in Video Downloader" : "Resume / Retry"}
                           >
                             <Play className="w-4 h-4" />
                           </button>
                         ) : null}
                         <button
-                          onClick={() => invoke("delete_download", { id: d.id }).then(refreshAll)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDetailActionError(null);
+                            setSelectedDownloadId(d.id);
+                          }}
+                          className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                          title="Download Details"
+                        >
+                          <Info className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (selectedDownloadId === d.id) setSelectedDownloadId(null);
+                            invoke("delete_download", { id: d.id }).then(refreshAll);
+                          }}
                           className="p-2 rounded-lg bg-slate-800 hover:bg-rose-950/80 text-rose-400 cursor-pointer"
                           title="Delete"
                         >
@@ -841,16 +919,31 @@ export default function App() {
                   <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
                     <div className="h-full bg-emerald-400 transition-all" style={{ width: `${t.percent}%` }} />
                   </div>
-                  <div className="flex justify-between text-xs text-slate-400">
+                  <div className="flex justify-between items-center text-xs text-slate-400">
                     <span className="capitalize">{t.status}</span>
-                    {t.status === "downloading" && (
-                      <button
-                        onClick={() => invoke("cancel_media_task", { id: t.id }).then(refreshAll)}
-                        className="text-rose-400 hover:underline cursor-pointer"
-                      >
-                        Cancel
-                      </button>
-                    )}
+                    <div className="flex items-center gap-3">
+                      {t.saveDir && (
+                        <button
+                          onClick={() =>
+                            invoke("open_path_in_explorer", { path: t.saveDir, selectFile: false }).catch(
+                              (err) => setMediaError(String(err))
+                            )
+                          }
+                          className="text-sky-300 hover:underline cursor-pointer flex items-center gap-1"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          Open Folder
+                        </button>
+                      )}
+                      {t.status === "downloading" && (
+                        <button
+                          onClick={() => invoke("cancel_media_task", { id: t.id }).then(refreshAll)}
+                          className="text-rose-400 hover:underline cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {t.error && <div className="text-xs text-rose-400 break-words">{t.error}</div>}
                 </div>
@@ -1324,6 +1417,236 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {selectedDownload && (() => {
+        const d = selectedDownload;
+        const pct = d.totalBytes > 0 ? Math.min(100, (d.downloadedBytes / d.totalBytes) * 100) : d.status === "completed" ? 100 : 0;
+        const adaptersList: string[] = (() => {
+          try {
+            return JSON.parse(d.adaptersUsed || "[]");
+          } catch {
+            return [];
+          }
+        })();
+        const priorityLabel = d.priority >= 3 ? "High" : d.priority === 2 ? "Normal" : "Low";
+        const formatTs = (ts: number) => (ts > 0 ? new Date(ts * 1000).toLocaleString() : "—");
+        return (
+          <div
+            onClick={() => setSelectedDownloadId(null)}
+            className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="glass-card w-full max-w-2xl rounded-2xl border border-slate-700/80 p-6 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-lg font-bold text-white break-all">{d.filename}</h3>
+                    <span
+                      className={`text-[11px] uppercase font-bold px-2.5 py-0.5 rounded-full ${
+                        d.status === "completed"
+                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                          : d.status === "failed"
+                          ? "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                          : d.status === "downloading"
+                          ? "bg-sky-500/20 text-sky-300 border border-sky-500/30"
+                          : "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                      }`}
+                    >
+                      {d.status}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-400 mt-0.5">
+                    ID: <span className="font-mono">{d.id}</span> · Category: <span className="uppercase">{d.category}</span> · Priority: {priorityLabel}
+                  </div>
+                </div>
+                <button
+                  onClick={() => setSelectedDownloadId(null)}
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer shrink-0"
+                  title="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="w-full bg-slate-800/90 h-2.5 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      d.status === "completed"
+                        ? "bg-emerald-400"
+                        : d.status === "failed"
+                        ? "bg-rose-500"
+                        : "bg-sky-400"
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap justify-between text-xs font-mono text-slate-300">
+                  <span>
+                    {formatBytes(d.downloadedBytes)} / {d.totalBytes > 0 ? formatBytes(d.totalBytes) : "Unknown"} ({pct.toFixed(1)}%)
+                  </span>
+                  <span>
+                    {d.status === "downloading"
+                      ? `${formatSpeedBps(d.speedBps)} · ETA ${formatEta(etaMap[d.id])}`
+                      : d.status === "completed"
+                      ? "100% Complete"
+                      : "Transfer Idle"}
+                  </span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs bg-slate-900/60 border border-slate-800/80 rounded-xl p-4">
+                <div className="md:col-span-2 space-y-1">
+                  <div className="text-slate-400 font-semibold">Source URL</div>
+                  <div className="flex items-center justify-between gap-2 bg-slate-950/70 rounded-lg px-3 py-2 border border-slate-800">
+                    <span className="font-mono text-slate-200 break-all line-clamp-2">{d.url}</span>
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(d.url);
+                        setCopiedDetailUrl(true);
+                        setTimeout(() => setCopiedDetailUrl(false), 1500);
+                      }}
+                      className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-sky-300 shrink-0 cursor-pointer flex items-center gap-1"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      {copiedDetailUrl ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="md:col-span-2 space-y-1">
+                  <div className="text-slate-400 font-semibold">Save Location</div>
+                  <div className="font-mono text-slate-200 break-all bg-slate-950/70 rounded-lg px-3 py-2 border border-slate-800">
+                    {d.savePath || "—"}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-slate-400 font-semibold">Connection Mode</div>
+                  <div className="text-slate-200 mt-0.5">
+                    {d.supportsRanges ? "Multi-Adapter HTTP Range (Resumable)" : "Single Stream"}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-slate-400 font-semibold">Adapters Used</div>
+                  <div className="text-sky-300 font-mono mt-0.5">
+                    {adaptersList.length > 0 ? adaptersList.join(", ") : "Default"}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-slate-400 font-semibold">Created At</div>
+                  <div className="text-slate-200 font-mono mt-0.5">{formatTs(d.createdAt)}</div>
+                </div>
+
+                <div>
+                  <div className="text-slate-400 font-semibold">Last Updated</div>
+                  <div className="text-slate-200 font-mono mt-0.5">{formatTs(d.updatedAt)}</div>
+                </div>
+
+                {d.sha256 && (
+                  <div className="md:col-span-2">
+                    <div className="text-slate-400 font-semibold">SHA-256 Checksum</div>
+                    <div className="font-mono text-emerald-300 break-all mt-0.5">{d.sha256}</div>
+                  </div>
+                )}
+              </div>
+
+              {d.error && (
+                <div className="text-xs text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-xl px-3.5 py-2.5 break-words">
+                  Error: {d.error}
+                </div>
+              )}
+
+              {detailActionError && (
+                <div className="text-xs text-rose-300 bg-rose-950/40 border border-rose-500/30 rounded-xl px-3.5 py-2.5 break-words">
+                  {detailActionError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                <div className="flex flex-wrap items-center gap-2">
+                  {d.status === "completed" && d.savePath && (
+                    <button
+                      onClick={() =>
+                        invoke("open_downloaded_file", { path: d.savePath }).catch((err) =>
+                          setDetailActionError(String(err))
+                        )
+                      }
+                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer flex items-center gap-1.5"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Open File
+                    </button>
+                  )}
+                  {d.savePath && (
+                    <button
+                      onClick={() =>
+                        invoke("open_path_in_explorer", { path: d.savePath, selectFile: true }).catch(
+                          (err) => setDetailActionError(String(err))
+                        )
+                      }
+                      className="px-4 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 text-sky-300 border border-sky-500/30 font-semibold text-xs cursor-pointer flex items-center gap-1.5"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      Open Folder
+                    </button>
+                  )}
+                  {d.status === "downloading" ? (
+                    <button
+                      onClick={() => invoke("pause_download", { id: d.id }).then(refreshAll)}
+                      className="px-4 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 font-semibold text-xs cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Pause className="w-3.5 h-3.5" />
+                      Pause
+                    </button>
+                  ) : d.status !== "completed" ? (
+                    <button
+                      onClick={() => {
+                        if (d.category === "media") {
+                          setMediaUrl(d.url);
+                          setSelectedDownloadId(null);
+                          setTab("media");
+                        } else {
+                          invoke("resume_download", { id: d.id })
+                            .then(refreshAll)
+                            .catch((err) => setDetailActionError(String(err)));
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-semibold text-xs cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      {d.category === "media" ? "Re-open in Video Downloader" : "Resume / Retry"}
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      setSelectedDownloadId(null);
+                      invoke("delete_download", { id: d.id }).then(refreshAll);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 text-rose-300 border border-rose-500/30 font-semibold text-xs cursor-pointer flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Delete
+                  </button>
+                  <button
+                    onClick={() => setSelectedDownloadId(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
