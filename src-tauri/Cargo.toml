@@ -24,10 +24,11 @@ tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "socks"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json", "socks", "cookies"] }
 axum = "0.8"
 librqbit = "9"
 rusqlite = { version = "0.32", features = ["bundled"] }
+base64 = "0.22"
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

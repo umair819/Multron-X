@@ -2,6 +2,7 @@ export type NavTab =
   | "dashboard"
   | "downloads"
   | "media"
+  | "cloud"
   | "torrents"
   | "network"
   | "browser"
@@ -125,4 +126,37 @@ export interface BrowserBridgeInfo {
   authToken: string;
   endpointUrl: string;
   supportedBrowsers: string[];
+}
+
+export interface RequestHeaders {
+  authorization?: string | null;
+  cookie?: string | null;
+  referer?: string | null;
+  userAgent?: string | null;
+}
+
+export interface ResolvedCloudFile {
+  directUrl: string;
+  filename: string;
+  sizeBytes: number;
+  supportsRanges: boolean;
+  headers: RequestHeaders;
+}
+
+export interface CloudResolveResult {
+  provider: string;
+  originalUrl: string;
+  requiresAuth: boolean;
+  authHint: string | null;
+  files: ResolvedCloudFile[];
+}
+
+export interface CloudAccountPublic {
+  id: string;
+  provider: string;
+  label: string;
+  authType: string;
+  username: string | null;
+  secretPreview: string;
+  createdAt: number;
 }

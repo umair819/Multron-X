@@ -24,6 +24,38 @@ pub const MAX_PIECE_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_CHUNK_ATTEMPTS: u32 = 5;
 pub const MAX_CONSECUTIVE_ADAPTER_FAILURES: u32 = 3;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestHeaders {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookie: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub referer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_agent: Option<String>,
+}
+
+fn apply_request_headers(
+    mut req: reqwest::RequestBuilder,
+    hdrs: &RequestHeaders,
+) -> reqwest::RequestBuilder {
+    if let Some(auth) = hdrs.authorization.as_deref().filter(|s| !s.is_empty()) {
+        req = req.header(header::AUTHORIZATION, auth);
+    }
+    if let Some(cookie) = hdrs.cookie.as_deref().filter(|s| !s.is_empty()) {
+        req = req.header(header::COOKIE, cookie);
+    }
+    if let Some(referer) = hdrs.referer.as_deref().filter(|s| !s.is_empty()) {
+        req = req.header(header::REFERER, referer);
+    }
+    if let Some(ua) = hdrs.user_agent.as_deref().filter(|s| !s.is_empty()) {
+        req = req.header(header::USER_AGENT, ua);
+    }
+    req
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProbeResult {
@@ -104,6 +136,14 @@ pub fn block_size_for(total_bytes: u64) -> u64 {
 }
 
 pub async fn probe_url(url: &str, client: &reqwest::Client) -> Result<ProbeResult> {
+    probe_url_with_headers(url, client, &RequestHeaders::default()).await
+}
+
+pub async fn probe_url_with_headers(
+    url: &str,
+    client: &reqwest::Client,
+    headers: &RequestHeaders,
+) -> Result<ProbeResult> {
     let parsed = url::Url::parse(url).context("Invalid download URL")?;
     match parsed.scheme() {
         "http" | "https" => {}
@@ -111,9 +151,11 @@ pub async fn probe_url(url: &str, client: &reqwest::Client) -> Result<ProbeResul
     }
 
     // Try a ranged GET 0-0 first so we reliably detect real 206 Partial Content support.
-    let resp = client
-        .get(url)
-        .header(header::RANGE, "bytes=0-0")
+    let req = apply_request_headers(
+        client.get(url).header(header::RANGE, "bytes=0-0"),
+        headers,
+    );
+    let resp = req
         .send()
         .await
         .context("Failed to connect to remote server")?;
@@ -287,6 +329,32 @@ pub async fn run_download<F>(
     adapters: Vec<NetworkAdapterInfo>,
     max_conns_per_adapter: usize,
     cancel: CancellationToken,
+    on_progress: F,
+) -> Result<(String, Vec<String>)>
+where
+    F: FnMut(DownloadProgressEvent) + Send + 'static,
+{
+    run_download_with_headers(
+        id,
+        probe,
+        save_path,
+        adapters,
+        max_conns_per_adapter,
+        RequestHeaders::default(),
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
+pub async fn run_download_with_headers<F>(
+    id: String,
+    probe: ProbeResult,
+    save_path: PathBuf,
+    adapters: Vec<NetworkAdapterInfo>,
+    max_conns_per_adapter: usize,
+    req_headers: RequestHeaders,
+    cancel: CancellationToken,
     mut on_progress: F,
 ) -> Result<(String, Vec<String>)>
 where
@@ -314,7 +382,7 @@ where
             .map(|a| vec![a.name.clone()])
             .unwrap_or_else(|| vec!["System Default".to_string()]);
         let client = build_bound_http_client(local_ip, DEFAULT_STALL_TIMEOUT)?;
-        let resp = client.get(&probe.url).send().await?;
+        let resp = apply_request_headers(client.get(&probe.url), &req_headers).send().await?;
         if !resp.status().is_success() {
             bail!("HTTP {}", resp.status());
         }
@@ -427,6 +495,7 @@ where
             let cli = client.clone();
             let adapter_name = adapter.name.clone();
             let total_bytes = probe.total_bytes;
+            let hdrs = req_headers.clone();
 
             join_set.spawn(async move {
                 let mut est_rate: Option<f64> = None;
@@ -448,7 +517,7 @@ where
 
                     let res = tokio::select! {
                         _ = c_tok.cancelled() => break,
-                        r = cli.get(&url).header(header::RANGE, &range_hdr).send() => r,
+                        r = apply_request_headers(cli.get(&url).header(header::RANGE, &range_hdr), &hdrs).send() => r,
                     };
 
                     let resp = match res {

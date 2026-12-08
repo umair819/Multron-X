@@ -1,5 +1,5 @@
 use crate::database::{Database, DownloadRecord};
-use crate::downloader::{probe_url, run_download, DownloadProgressEvent};
+use crate::downloader::{probe_url_with_headers, run_download_with_headers, DownloadProgressEvent, RequestHeaders};
 use crate::network::{build_bound_http_client, NetworkManager, DEFAULT_STALL_TIMEOUT};
 use anyhow::{bail, Result};
 use chrono::Utc;
@@ -52,6 +52,28 @@ impl DownloadScheduler {
         priority: i32,
         on_event: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>,
     ) -> Result<DownloadRecord> {
+        self.enqueue_direct_with_headers(
+            url,
+            custom_filename,
+            save_dir,
+            priority,
+            "direct".into(),
+            RequestHeaders::default(),
+            on_event,
+        )
+        .await
+    }
+
+    pub async fn enqueue_direct_with_headers(
+        self: &Arc<Self>,
+        url: String,
+        custom_filename: Option<String>,
+        save_dir: Option<PathBuf>,
+        priority: i32,
+        category: String,
+        req_headers: RequestHeaders,
+        on_event: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>,
+    ) -> Result<DownloadRecord> {
         let clean_url = url.trim().to_string();
         if self.db.has_active_url(&clean_url)? {
             bail!("This URL is already queued or downloading");
@@ -61,7 +83,7 @@ impl DownloadScheduler {
         let adapters = self.network.active_download_adapters();
         let probe_ip = adapters.first().and_then(|a| a.ip.parse().ok());
         let probe_client = build_bound_http_client(probe_ip, DEFAULT_STALL_TIMEOUT)?;
-        let probe = probe_url(&clean_url, &probe_client).await?;
+        let probe = probe_url_with_headers(&clean_url, &probe_client, &req_headers).await?;
 
         let filename = custom_filename
             .filter(|s| !s.trim().is_empty())
@@ -72,13 +94,14 @@ impl DownloadScheduler {
         let save_path = dir.join(&filename);
         let now = Utc::now().timestamp();
         let id = uuid::Uuid::new_v4().to_string();
+        let headers_json = serde_json::to_string(&req_headers).ok();
 
         let rec = DownloadRecord {
             id: id.clone(),
             url: probe.url.clone(),
             filename,
             save_path: save_path.to_string_lossy().into_owned(),
-            category: "direct".into(),
+            category,
             status: "downloading".into(),
             priority: priority.clamp(1, 3),
             total_bytes: probe.total_bytes,
@@ -88,12 +111,13 @@ impl DownloadScheduler {
             adapters_used: "[]".into(),
             sha256: None,
             error: None,
+            headers_json,
             created_at: now,
             updated_at: now,
         };
         self.db.upsert_download(&rec)?;
 
-        self.spawn_worker(rec.clone(), probe, on_event);
+        self.spawn_worker(rec.clone(), probe, req_headers, on_event);
         Ok(rec)
     }
 
@@ -101,6 +125,7 @@ impl DownloadScheduler {
         self: &Arc<Self>,
         rec: DownloadRecord,
         probe: crate::downloader::ProbeResult,
+        req_headers: RequestHeaders,
         on_event: Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>,
     ) {
         let cancel = CancellationToken::new();
@@ -117,12 +142,13 @@ impl DownloadScheduler {
             let ev_cb = on_event.clone();
             let mut rec_mut = rec.clone();
 
-            let result = run_download(
+            let result = run_download_with_headers(
                 id.clone(),
                 probe,
                 save_path,
                 adapters,
                 conns,
+                req_headers,
                 cancel.clone(),
                 move |ev| {
                     rec_mut.downloaded_bytes = ev.downloaded_bytes;
@@ -201,12 +227,17 @@ impl DownloadScheduler {
         let adapters = self.network.active_download_adapters();
         let probe_ip = adapters.first().and_then(|a| a.ip.parse().ok());
         let client = build_bound_http_client(probe_ip, DEFAULT_STALL_TIMEOUT)?;
-        let probe = probe_url(&rec.url, &client).await?;
+        let req_headers: RequestHeaders = rec
+            .headers_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default();
+        let probe = probe_url_with_headers(&rec.url, &client, &req_headers).await?;
         rec.status = "downloading".into();
         rec.error = None;
         rec.updated_at = Utc::now().timestamp();
         self.db.upsert_download(&rec)?;
-        self.spawn_worker(rec, probe, on_event);
+        self.spawn_worker(rec, probe, req_headers, on_event);
         Ok(())
     }
 }

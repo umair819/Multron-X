@@ -1,5 +1,6 @@
 pub mod api;
 pub mod browser;
+pub mod cloud;
 pub mod database;
 pub mod downloader;
 pub mod media;
@@ -9,8 +10,9 @@ pub mod torrent;
 
 use crate::api::{start_local_api, ApiState, DEFAULT_BRIDGE_PORT};
 use crate::browser::{default_bridge_info, BrowserBridgeInfo};
-use crate::database::{Database, DownloadRecord};
-use crate::downloader::DownloadProgressEvent;
+use crate::cloud::{resolve_cloud_url, CloudResolveResult};
+use crate::database::{CloudAccount, CloudAccountPublic, Database, DownloadRecord};
+use crate::downloader::{DownloadProgressEvent, RequestHeaders};
 use crate::media::{MediaDownloadTask, MediaInfo, MediaManager, MediaToolsStatus};
 use crate::network::{NetworkAdapterInfo, NetworkManager};
 use crate::scheduler::DownloadScheduler;
@@ -251,6 +253,84 @@ fn get_browser_bridge_info(state: State<'_, AppState>) -> BrowserBridgeInfo {
     default_bridge_info(state.bridge_port, state.bridge_token.clone(), true)
 }
 
+#[tauri::command]
+async fn resolve_cloud_transfer(
+    state: State<'_, AppState>,
+    url: String,
+    account_id: Option<String>,
+) -> Result<CloudResolveResult, String> {
+    let account = match account_id.filter(|s| !s.trim().is_empty()) {
+        Some(id) => state.db.get_cloud_account(&id).map_err(|e| e.to_string())?,
+        None => None,
+    };
+    resolve_cloud_url(&url, account.as_ref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn start_cloud_download(
+    state: State<'_, AppState>,
+    direct_url: String,
+    filename: Option<String>,
+    headers: RequestHeaders,
+    provider: Option<String>,
+) -> Result<DownloadRecord, String> {
+    let cat = provider.unwrap_or_else(|| "cloud".into());
+    state
+        .scheduler
+        .enqueue_direct_with_headers(
+            direct_url,
+            filename,
+            None,
+            2,
+            cat,
+            headers,
+            state.on_progress.clone(),
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_cloud_accounts(state: State<'_, AppState>) -> Result<Vec<CloudAccountPublic>, String> {
+    state.db.list_cloud_accounts_public().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_cloud_account(
+    state: State<'_, AppState>,
+    provider: String,
+    label: String,
+    auth_type: String,
+    username: Option<String>,
+    secret: String,
+) -> Result<Vec<CloudAccountPublic>, String> {
+    if label.trim().is_empty() || secret.trim().is_empty() {
+        return Err("Account label and token/cookie/password are required".into());
+    }
+    let acc = CloudAccount {
+        id: uuid::Uuid::new_v4().to_string(),
+        provider: provider.trim().to_string(),
+        label: label.trim().to_string(),
+        auth_type: auth_type.trim().to_string(),
+        username: username.filter(|u| !u.trim().is_empty()),
+        secret: secret.trim().to_string(),
+        created_at: chrono::Utc::now().timestamp(),
+    };
+    state.db.upsert_cloud_account(&acc).map_err(|e| e.to_string())?;
+    state.db.list_cloud_accounts_public().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_cloud_account(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<CloudAccountPublic>, String> {
+    state.db.delete_cloud_account(&id).map_err(|e| e.to_string())?;
+    state.db.list_cloud_accounts_public().map_err(|e| e.to_string())
+}
+
 fn emit_progress_factory(app: AppHandle) -> Arc<dyn Fn(DownloadProgressEvent) + Send + Sync> {
     Arc::new(move |ev: DownloadProgressEvent| {
         let _ = app.emit("download-progress", ev);
@@ -363,7 +443,12 @@ pub fn run() {
             resume_torrent,
             remove_torrent,
             set_torrent_adapter,
-            get_browser_bridge_info
+            get_browser_bridge_info,
+            resolve_cloud_transfer,
+            start_cloud_download,
+            list_cloud_accounts,
+            save_cloud_account,
+            delete_cloud_account
         ])
         .run(tauri::generate_context!())
         .expect("error while running Multron X");

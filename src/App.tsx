@@ -7,11 +7,13 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   CheckCircle2,
+  CloudDownload,
   Copy,
   Download,
   FolderOpen,
   Globe,
   HardDriveDownload,
+  KeyRound,
   Layers,
   Magnet,
   Network,
@@ -30,6 +32,8 @@ import {
 } from "lucide-react";
 import {
   BrowserBridgeInfo,
+  CloudAccountPublic,
+  CloudResolveResult,
   DashboardSummary,
   DownloadRecord,
   MediaDownloadTask,
@@ -37,6 +41,7 @@ import {
   MediaToolsStatus,
   NavTab,
   NetworkAdapterInfo,
+  ResolvedCloudFile,
   TorrentSummary,
 } from "./types";
 import { formatBytes, formatEta, formatSpeedBps } from "./format";
@@ -93,6 +98,20 @@ export default function App() {
   const [includeSubs, setIncludeSubs] = useState(false);
   const [mediaTasks, setMediaTasks] = useState<MediaDownloadTask[]>([]);
 
+  // Cloud / File Transfer UI state
+  const [cloudUrl, setCloudUrl] = useState("");
+  const [cloudAccountId, setCloudAccountId] = useState("");
+  const [cloudResult, setCloudResult] = useState<CloudResolveResult | null>(null);
+  const [resolvingCloud, setResolvingCloud] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudAccounts, setCloudAccounts] = useState<CloudAccountPublic[]>([]);
+  const [accProvider, setAccProvider] = useState("google_drive");
+  const [accLabel, setAccLabel] = useState("");
+  const [accAuthType, setAccAuthType] = useState("oauth_token");
+  const [accUsername, setAccUsername] = useState("");
+  const [accSecret, setAccSecret] = useState("");
+  const [accMsg, setAccMsg] = useState<string | null>(null);
+
   // Torrent UI state
   const [torrentInput, setTorrentInput] = useState("");
   const [torrentSeq, setTorrentSeq] = useState(false);
@@ -109,7 +128,7 @@ export default function App() {
 
   async function refreshAll() {
     try {
-      const [sum, dls, mt, mTasks, tors, br, dir] = await Promise.all([
+      const [sum, dls, mt, mTasks, tors, br, dir, cAccs] = await Promise.all([
         invoke<DashboardSummary>("get_dashboard_summary"),
         invoke<DownloadRecord[]>("list_downloads"),
         invoke<MediaToolsStatus>("media_tools_status"),
@@ -117,6 +136,7 @@ export default function App() {
         invoke<TorrentSummary[]>("list_torrents").catch(() => []),
         invoke<BrowserBridgeInfo>("get_browser_bridge_info"),
         invoke<string>("get_download_dir"),
+        invoke<CloudAccountPublic[]>("list_cloud_accounts").catch(() => []),
       ]);
       setSummary(sum);
       setDownloads(dls);
@@ -125,6 +145,7 @@ export default function App() {
       setTorrents(tors);
       setBridge(br);
       setDownloadDir(dir);
+      setCloudAccounts(cAccs);
       setSpeedHistory((prev) => [...prev.slice(1), sum.totalDownloadBps]);
       setAdapterHistory((prev) => {
         const next: Record<string, number[]> = { ...prev };
@@ -180,6 +201,15 @@ export default function App() {
     e.preventDefault();
     const trimmed = newUrl.trim();
     if (!trimmed) return;
+
+    // Auto-route cloud / file-transfer URLs (Google Drive, Dropbox, MediaFire, GoFile, Pixeldrain, OneDrive)
+    if (/^https?:\/\/(drive\.google\.com|drive\.usercontent\.google\.com|docs\.google\.com|www\.dropbox\.com|dropbox\.com|www\.mediafire\.com|mediafire\.com|gofile\.io|pixeldrain\.com|1drv\.ms|onedrive\.live\.com)\//i.test(trimmed)) {
+      setTab("cloud");
+      setCloudUrl(trimmed);
+      setNewUrl("");
+      await resolveCloudLink(trimmed, cloudAccountId);
+      return;
+    }
 
     // Auto-route video/social URLs to Video Downloader instead of downloading raw HTML
     if (/^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be|tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|vimeo\.com|dailymotion\.com|reddit\.com)\//i.test(trimmed)) {
@@ -254,6 +284,66 @@ export default function App() {
     }
   }
 
+  async function resolveCloudLink(urlStr: string, accId: string) {
+    setCloudError(null);
+    setCloudResult(null);
+    setResolvingCloud(true);
+    try {
+      const res = await invoke<CloudResolveResult>("resolve_cloud_transfer", {
+        url: urlStr,
+        accountId: accId || null,
+      });
+      setCloudResult(res);
+    } catch (err) {
+      setCloudError(String(err));
+    } finally {
+      setResolvingCloud(false);
+    }
+  }
+
+  async function handleResolveCloud(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cloudUrl.trim()) return;
+    await resolveCloudLink(cloudUrl.trim(), cloudAccountId);
+  }
+
+  async function handleStartCloudFile(f: ResolvedCloudFile, provider: string) {
+    setCloudError(null);
+    try {
+      await invoke("start_cloud_download", {
+        directUrl: f.directUrl,
+        filename: f.filename,
+        headers: f.headers,
+        provider,
+      });
+      setTab("downloads");
+      await refreshAll();
+    } catch (err) {
+      setCloudError(String(err));
+    }
+  }
+
+  async function handleSaveCloudAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setAccMsg(null);
+    try {
+      const updated = await invoke<CloudAccountPublic[]>("save_cloud_account", {
+        provider: accProvider,
+        label: accLabel,
+        authType: accAuthType,
+        username: accUsername || null,
+        secret: accSecret,
+      });
+      setCloudAccounts(updated);
+      setAccLabel("");
+      setAccUsername("");
+      setAccSecret("");
+      setAccMsg("Account saved locally in encrypted SQLite storage.");
+    } catch (err) {
+      setAccMsg("Error: " + String(err));
+    }
+  }
+
   async function handleAddTorrent(e: React.FormEvent) {
     e.preventDefault();
     if (!torrentInput.trim()) return;
@@ -293,6 +383,7 @@ export default function App() {
     { id: "dashboard", label: "Dashboard", icon: <Activity className="w-4 h-4" /> },
     { id: "downloads", label: "Downloads", icon: <Download className="w-4 h-4" /> },
     { id: "media", label: "Video Downloader", icon: <Video className="w-4 h-4" /> },
+    { id: "cloud", label: "File Transfers", icon: <CloudDownload className="w-4 h-4" /> },
     { id: "torrents", label: "Torrent Manager", icon: <Magnet className="w-4 h-4" /> },
     { id: "network", label: "Network Manager", icon: <Network className="w-4 h-4" /> },
     { id: "browser", label: "Browser Integration", icon: <Globe className="w-4 h-4" /> },
@@ -763,6 +854,185 @@ export default function App() {
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        )}
+
+        {tab === "cloud" && (
+          <div className="space-y-5">
+            <div>
+              <h2 className="text-2xl font-bold text-white">File Transfer & Cloud Platforms</h2>
+              <p className="text-xs text-slate-400">
+                Google Drive, Dropbox, MediaFire, GoFile, Pixeldrain, OneDrive & Auth-Protected Links
+              </p>
+            </div>
+
+            <form onSubmit={handleResolveCloud} className="glass-card rounded-2xl p-4 space-y-3">
+              <div className="flex flex-col md:flex-row gap-3">
+                <input
+                  type="url"
+                  required
+                  value={cloudUrl}
+                  onChange={(e) => setCloudUrl(e.target.value)}
+                  placeholder="Paste Google Drive, Dropbox, MediaFire, GoFile, Pixeldrain, or OneDrive link..."
+                  className="flex-1 bg-slate-900/80 border border-slate-700/80 rounded-xl px-4 py-2.5 text-sm text-white outline-none focus:border-sky-500"
+                />
+                <select
+                  value={cloudAccountId}
+                  onChange={(e) => setCloudAccountId(e.target.value)}
+                  className="bg-slate-900/80 border border-slate-700/80 rounded-xl px-3 py-2.5 text-xs text-slate-200 outline-none max-w-xs"
+                >
+                  <option value="">No Account (Public Link)</option>
+                  {cloudAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.label} ({acc.provider} · {acc.authType})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  disabled={resolvingCloud}
+                  type="submit"
+                  className="bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-sm cursor-pointer"
+                >
+                  {resolvingCloud ? "Resolving..." : "Inspect & Resolve"}
+                </button>
+              </div>
+              {cloudError && <p className="text-xs text-rose-400">{cloudError}</p>}
+            </form>
+
+            {cloudResult?.requiresAuth && (
+              <div className="glass-card rounded-2xl p-4 border border-amber-500/30 bg-amber-500/5 text-xs text-amber-200 flex items-start gap-3">
+                <KeyRound className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold text-amber-300 mb-0.5">Authentication Required</div>
+                  <div>{cloudResult.authHint || "This file is restricted to an authorized account. Add or select an account below."}</div>
+                </div>
+              </div>
+            )}
+
+            {cloudResult && cloudResult.files.length > 0 && (
+              <div className="space-y-3">
+                {cloudResult.files.map((f, idx) => (
+                  <div key={idx} className="glass-card rounded-2xl p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-md bg-sky-500/20 text-sky-300">
+                          {cloudResult.provider.replace("_", " ")}
+                        </span>
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-slate-800 text-slate-300">
+                          {f.supportsRanges ? "Multi-Adapter Range Ready" : "Single Stream"}
+                        </span>
+                      </div>
+                      <div className="font-semibold text-sm text-white truncate">{f.filename}</div>
+                      <div className="text-xs text-slate-400 font-mono">
+                        Size: {f.sizeBytes > 0 ? formatBytes(f.sizeBytes) : "Unknown until transfer"}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => handleStartCloudFile(f, cloudResult.provider)}
+                      className="bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs px-4 py-2.5 rounded-xl flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" /> Download with Multi-Internet
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Account Authentication Manager */}
+            <div className="glass-card rounded-2xl p-5 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <KeyRound className="w-4 h-4 text-sky-400" />
+                <div>
+                  <h3 className="font-bold text-sm text-white">Authorized Accounts & Credentials (100% Local)</h3>
+                  <p className="text-xs text-slate-400">
+                    Agar kisi private Google Drive ya restricted server file ke liye login zaroori ho, to apna OAuth Token, Browser Cookie, ya Basic Auth yahan add karein.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveCloudAccount} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <select
+                  value={accProvider}
+                  onChange={(e) => setAccProvider(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                >
+                  <option value="google_drive">Google Drive</option>
+                  <option value="onedrive">OneDrive / SharePoint</option>
+                  <option value="dropbox">Dropbox</option>
+                  <option value="mediafire">MediaFire</option>
+                  <option value="custom">Custom / Private Server</option>
+                </select>
+                <select
+                  value={accAuthType}
+                  onChange={(e) => setAccAuthType(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white"
+                >
+                  <option value="oauth_token">OAuth 2.0 Bearer Token (Recommended for Google Drive)</option>
+                  <option value="cookie">Browser Session Cookie</option>
+                  <option value="basic">HTTP Basic Auth (Username + Password)</option>
+                  <option value="bearer">Generic Bearer Token</option>
+                </select>
+                <input
+                  required
+                  value={accLabel}
+                  onChange={(e) => setAccLabel(e.target.value)}
+                  placeholder="Account Label (e.g. Umair Gmail)"
+                  className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                />
+                {accAuthType === "basic" ? (
+                  <input
+                    value={accUsername}
+                    onChange={(e) => setAccUsername(e.target.value)}
+                    placeholder="Username"
+                    className="bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                  />
+                ) : (
+                  <div className="text-[11px] text-slate-400 flex items-center px-2">
+                    {accAuthType === "oauth_token"
+                      ? "Google Drive API v3 OAuth Bearer token paste karein."
+                      : "Browser DevTools -> Request Header se Cookie string paste karein."}
+                  </div>
+                )}
+                <input
+                  required
+                  type="password"
+                  value={accSecret}
+                  onChange={(e) => setAccSecret(e.target.value)}
+                  placeholder={accAuthType === "basic" ? "Password" : "Paste Token / Cookie here..."}
+                  className="md:col-span-2 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white outline-none font-mono"
+                />
+                <div className="md:col-span-2 flex items-center justify-between">
+                  <span className="text-xs text-emerald-400">{accMsg}</span>
+                  <button
+                    type="submit"
+                    className="bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs px-4 py-2 rounded-xl cursor-pointer"
+                  >
+                    Save Account
+                  </button>
+                </div>
+              </form>
+
+              {cloudAccounts.length > 0 && (
+                <div className="space-y-2 pt-2 border-t border-slate-800">
+                  {cloudAccounts.map((acc) => (
+                    <div key={acc.id} className="flex items-center justify-between bg-slate-900/60 rounded-xl px-3.5 py-2.5 text-xs">
+                      <div>
+                        <span className="font-bold text-white">{acc.label}</span>
+                        <span className="text-slate-400 ml-2">
+                          {acc.provider} · {acc.authType} · <code className="text-sky-300">{acc.secretPreview}</code>
+                        </span>
+                      </div>
+                      <button
+                        onClick={() => invoke<CloudAccountPublic[]>("delete_cloud_account", { id: acc.id }).then(setCloudAccounts)}
+                        className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

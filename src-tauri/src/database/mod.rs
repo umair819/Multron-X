@@ -22,8 +22,33 @@ pub struct DownloadRecord {
     pub adapters_used: String, // JSON array of adapter IDs/names
     pub sha256: Option<String>,
     pub error: Option<String>,
+    pub headers_json: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAccount {
+    pub id: String,
+    pub provider: String,   // "google_drive", "dropbox", "onedrive", "mediafire", "custom"
+    pub label: String,
+    pub auth_type: String,  // "oauth_token", "cookie", "basic", "bearer"
+    pub username: Option<String>,
+    pub secret: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudAccountPublic {
+    pub id: String,
+    pub provider: String,
+    pub label: String,
+    pub auth_type: String,
+    pub username: Option<String>,
+    pub secret_preview: String,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -69,8 +94,19 @@ impl Database {
                 adapters_used TEXT NOT NULL DEFAULT '[]',
                 sha256 TEXT,
                 error TEXT,
+                headers_json TEXT,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS cloud_accounts (
+                id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                label TEXT NOT NULL,
+                auth_type TEXT NOT NULL,
+                username TEXT,
+                secret TEXT NOT NULL,
+                created_at INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS download_chunks (
@@ -92,6 +128,9 @@ impl Database {
             ",
         )?;
 
+        // Safe migration for existing databases
+        let _ = conn.execute("ALTER TABLE downloads ADD COLUMN headers_json TEXT", []);
+
         // Crash recovery: any active downloads interrupted by an unclean exit become paused.
         conn.execute(
             "UPDATE downloads SET status = 'paused', speed_bps = 0 WHERE status = 'downloading'",
@@ -110,8 +149,8 @@ impl Database {
             INSERT INTO downloads (
                 id, url, filename, save_path, category, status, priority,
                 total_bytes, downloaded_bytes, speed_bps, supports_ranges,
-                adapters_used, sha256, error, created_at, updated_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+                adapters_used, sha256, error, headers_json, created_at, updated_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
             ON CONFLICT(id) DO UPDATE SET
                 filename = excluded.filename,
                 save_path = excluded.save_path,
@@ -124,6 +163,7 @@ impl Database {
                 adapters_used = excluded.adapters_used,
                 sha256 = excluded.sha256,
                 error = excluded.error,
+                headers_json = excluded.headers_json,
                 updated_at = excluded.updated_at
             ",
             params![
@@ -141,6 +181,7 @@ impl Database {
                 rec.adapters_used,
                 rec.sha256,
                 rec.error,
+                rec.headers_json,
                 rec.created_at,
                 rec.updated_at,
             ],
@@ -153,7 +194,7 @@ impl Database {
         let mut stmt = conn.prepare(
             "SELECT id, url, filename, save_path, category, status, priority,
                     total_bytes, downloaded_bytes, speed_bps, supports_ranges,
-                    adapters_used, sha256, error, created_at, updated_at
+                    adapters_used, sha256, error, headers_json, created_at, updated_at
              FROM downloads ORDER BY priority DESC, created_at DESC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -172,8 +213,9 @@ impl Database {
                 adapters_used: row.get(11)?,
                 sha256: row.get(12)?,
                 error: row.get(13)?,
-                created_at: row.get(14)?,
-                updated_at: row.get(15)?,
+                headers_json: row.get(14)?,
+                created_at: row.get(15)?,
+                updated_at: row.get(16)?,
             })
         })?;
         let mut out = Vec::new();
@@ -223,6 +265,90 @@ impl Database {
             Ok(None)
         }
     }
+
+    pub fn upsert_cloud_account(&self, acc: &CloudAccount) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "
+            INSERT INTO cloud_accounts (id, provider, label, auth_type, username, secret, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(id) DO UPDATE SET
+                provider = excluded.provider,
+                label = excluded.label,
+                auth_type = excluded.auth_type,
+                username = excluded.username,
+                secret = excluded.secret
+            ",
+            params![
+                acc.id,
+                acc.provider,
+                acc.label,
+                acc.auth_type,
+                acc.username,
+                acc.secret,
+                acc.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_cloud_accounts_raw(&self) -> Result<Vec<CloudAccount>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, provider, label, auth_type, username, secret, created_at FROM cloud_accounts ORDER BY created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(CloudAccount {
+                id: row.get(0)?,
+                provider: row.get(1)?,
+                label: row.get(2)?,
+                auth_type: row.get(3)?,
+                username: row.get(4)?,
+                secret: row.get(5)?,
+                created_at: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_cloud_accounts_public(&self) -> Result<Vec<CloudAccountPublic>> {
+        let all = self.list_cloud_accounts_raw()?;
+        Ok(all
+            .into_iter()
+            .map(|a| {
+                let len = a.secret.len();
+                let preview = if len <= 8 {
+                    "••••".to_string()
+                } else {
+                    format!("{}••••{}", &a.secret[..4], &a.secret[len - 4..])
+                };
+                CloudAccountPublic {
+                    id: a.id,
+                    provider: a.provider,
+                    label: a.label,
+                    auth_type: a.auth_type,
+                    username: a.username,
+                    secret_preview: preview,
+                    created_at: a.created_at,
+                }
+            })
+            .collect())
+    }
+
+    pub fn get_cloud_account(&self, id: &str) -> Result<Option<CloudAccount>> {
+        let all = self.list_cloud_accounts_raw()?;
+        Ok(all.into_iter().find(|a| a.id == id))
+    }
+
+    pub fn delete_cloud_account(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute("DELETE FROM cloud_accounts WHERE id = ?1", params![id])?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -249,6 +375,7 @@ mod tests {
             adapters_used: "[]".into(),
             sha256: None,
             error: None,
+            headers_json: None,
             created_at: 100,
             updated_at: 100,
         };
