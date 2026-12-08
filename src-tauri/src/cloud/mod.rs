@@ -40,8 +40,12 @@ fn cloud_client() -> Result<reqwest::Client> {
 
 pub fn detect_provider(url: &str) -> &'static str {
     let lower = url.to_ascii_lowercase();
-    if lower.contains("drive.google.com") || lower.contains("drive.usercontent.google.com") || lower.contains("docs.google.com") {
+    if lower.contains("drive.google.com") || lower.contains("usercontent.google.com") || lower.contains("docs.google.com") {
         "google_drive"
+    } else if lower.contains("wetransfer.com") || lower.contains("we.tl/") {
+        "wetransfer"
+    } else if lower.contains("sendgb.com") {
+        "sendgb"
     } else if lower.contains("dropbox.com") || lower.contains("dropboxusercontent.com") {
         "dropbox"
     } else if lower.contains("mediafire.com") {
@@ -55,6 +59,21 @@ pub fn detect_provider(url: &str) -> &'static str {
     } else {
         "custom"
     }
+}
+
+pub fn extract_gdrive_folder_id(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if !host.contains("google.com") {
+        return None;
+    }
+    let segs: Vec<&str> = parsed.path().split('/').filter(|s| !s.is_empty()).collect();
+    for win in segs.windows(2) {
+        if win[0] == "folders" && !win[1].is_empty() {
+            return Some(win[1].to_string());
+        }
+    }
+    None
 }
 
 pub fn extract_gdrive_file_id(url: &str) -> Option<(String, Option<&'static str>)> {
@@ -194,10 +213,135 @@ fn extract_mediafire_direct_link(html: &str) -> Option<String> {
 }
 
 async fn resolve_google_drive(url: &str, account: Option<&CloudAccount>) -> Result<CloudResolveResult> {
+    let client = cloud_client()?;
+    let lower = url.to_ascii_lowercase();
+
+    // Case 0A: Direct usercontent.google.com/download/... (Takeout ZIP, Drive Folder ZIP, pre-signed direct download)
+    if lower.contains("usercontent.google.com/download") && extract_gdrive_file_id(url).is_none() {
+        let hdrs = build_headers_from_account(account);
+        let mut req = client.get(url);
+        if let Some(c) = hdrs.cookie.as_deref() {
+            req = req.header(header::COOKIE, c);
+        }
+        if let Some(a) = hdrs.authorization.as_deref() {
+            req = req.header(header::AUTHORIZATION, a);
+        }
+        let resp = req.send().await.context("Failed to contact Google Drive download host")?;
+        let final_url = resp.url().to_string();
+        if final_url.contains("accounts.google.com") || resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+            return Ok(CloudResolveResult {
+                provider: "google_drive".into(),
+                original_url: url.into(),
+                requires_auth: true,
+                auth_hint: Some("This Google Takeout / Folder ZIP link requires your logged-in Google Session Cookie (or let the Multron X Browser Extension capture the download automatically).".into()),
+                files: vec![],
+            });
+        }
+        let ctype = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+        if ctype.contains("text/html") {
+            let html = resp.text().await.unwrap_or_default();
+            if let Some(confirmed_url) = parse_gdrive_confirm_form(&html) {
+                let probe = probe_url_with_headers(&confirmed_url, &client, &hdrs).await.ok();
+                return Ok(CloudResolveResult {
+                    provider: "google_drive".into(),
+                    original_url: url.into(),
+                    requires_auth: false,
+                    auth_hint: None,
+                    files: vec![ResolvedCloudFile {
+                        direct_url: confirmed_url.clone(),
+                        filename: probe.as_ref().map(|p| p.suggested_filename.clone()).unwrap_or_else(|| filename_from_url(&confirmed_url, None)),
+                        size_bytes: probe.as_ref().map(|p| p.total_bytes).unwrap_or(0),
+                        supports_ranges: probe.as_ref().map(|p| p.supports_ranges).unwrap_or(true),
+                        headers: hdrs,
+                    }],
+                });
+            }
+            return Ok(CloudResolveResult {
+                provider: "google_drive".into(),
+                original_url: url.into(),
+                requires_auth: true,
+                auth_hint: Some("Google returned an HTML/login page instead of the file. Update your Google Session Cookie or start the download in your browser with the Multron X Extension.".into()),
+                files: vec![],
+            });
+        }
+        let cd = resp.headers().get(header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok());
+        let filename = filename_from_url(&final_url, cd);
+        let size_bytes = resp.content_length().unwrap_or(0);
+        return Ok(CloudResolveResult {
+            provider: "google_drive".into(),
+            original_url: url.into(),
+            requires_auth: false,
+            auth_hint: None,
+            files: vec![ResolvedCloudFile {
+                direct_url: final_url,
+                filename,
+                size_bytes,
+                supports_ranges: true,
+                headers: hdrs,
+            }],
+        });
+    }
+
+    // Case 0B: Google Drive Folder URL (/drive/folders/<ID>)
+    if let Some(folder_id) = extract_gdrive_folder_id(url) {
+        if let Some(acc) = account.filter(|a| a.auth_type == "oauth_token" || a.auth_type == "bearer") {
+            let hdrs = build_headers_from_account(Some(acc));
+            let auth_val = hdrs.authorization.clone().unwrap_or_default();
+            let q = format!("'{folder_id}' in parents and trashed = false");
+            let list_url = format!(
+                "https://www.googleapis.com/drive/v3/files?q={}&fields=files(id,name,size,mimeType)&pageSize=100&supportsAllDrives=true&includeItemsFromAllDrives=true",
+                url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>()
+            );
+            let resp = client.get(&list_url).header(header::AUTHORIZATION, &auth_val).send().await?;
+            if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+                return Ok(CloudResolveResult {
+                    provider: "google_drive".into(),
+                    original_url: url.into(),
+                    requires_auth: true,
+                    auth_hint: Some("Google OAuth token is invalid/expired or lacks permission for this folder.".into()),
+                    files: vec![],
+                });
+            }
+            let val: Value = resp.json().await?;
+            let mut files = Vec::new();
+            if let Some(arr) = val.get("files").and_then(|v| v.as_array()) {
+                for item in arr {
+                    let mime = item.get("mimeType").and_then(|v| v.as_str()).unwrap_or("");
+                    if mime == "application/vnd.google-apps.folder" {
+                        continue;
+                    }
+                    if let Some(fid) = item.get("id").and_then(|v| v.as_str()) {
+                        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("file.bin").to_string();
+                        let size_bytes = item.get("size").and_then(|v| v.as_str()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                        files.push(ResolvedCloudFile {
+                            direct_url: format!("https://www.googleapis.com/drive/v3/files/{fid}?alt=media&supportsAllDrives=true"),
+                            filename: name,
+                            size_bytes,
+                            supports_ranges: true,
+                            headers: hdrs.clone(),
+                        });
+                    }
+                }
+            }
+            return Ok(CloudResolveResult {
+                provider: "google_drive".into(),
+                original_url: url.into(),
+                requires_auth: false,
+                auth_hint: None,
+                files,
+            });
+        }
+        return Ok(CloudResolveResult {
+            provider: "google_drive".into(),
+            original_url: url.into(),
+            requires_auth: true,
+            auth_hint: Some("To list a Google Drive Folder by URL, select a Google OAuth Bearer Token account — OR open the folder in Chrome/Edge and click Download: the Multron X Browser Extension will automatically capture the folder ZIP!".into()),
+            files: vec![],
+        });
+    }
+
     let (file_id, export_ext) = extract_gdrive_file_id(url)
         .ok_or_else(|| anyhow!("Could not extract Google Drive File ID from URL"))?;
-
-    let client = cloud_client()?;
 
     // Case 1: Google OAuth Bearer Token -> official Google Drive API v3 (works for private/shared files + supports Range!)
     if let Some(acc) = account.filter(|a| a.auth_type == "oauth_token" || a.auth_type == "bearer") {
@@ -458,12 +602,163 @@ async fn resolve_gofile(url: &str) -> Result<CloudResolveResult> {
     })
 }
 
+async fn resolve_wetransfer(url: &str) -> Result<CloudResolveResult> {
+    let client = cloud_client()?;
+    let page_resp = client.get(url).send().await.context("Failed to reach WeTransfer")?;
+    let final_url = page_resp.url().to_string();
+    let html = page_resp.text().await.unwrap_or_default();
+
+    let parsed = url::Url::parse(&final_url)?;
+    let segs: Vec<&str> = parsed.path_segments().map(|s| s.collect()).unwrap_or_default();
+    // /downloads/<transfer_id>/<security_hash> or /downloads/<transfer_id>/<recipient_id>/<security_hash>
+    let dl_idx = segs.iter().position(|&s| s == "downloads");
+    let (transfer_id, recipient_id, security_hash) = match dl_idx {
+        Some(i) if segs.len() >= i + 4 => (segs[i + 1], Some(segs[i + 2]), segs[i + 3]),
+        Some(i) if segs.len() >= i + 3 => (segs[i + 1], None, segs[i + 2]),
+        _ => bail!("Could not parse WeTransfer transfer ID and security hash from {}", final_url),
+    };
+
+    let csrf = html
+        .find("name=\"csrf-token\"")
+        .and_then(|pos| {
+            let s = &html[pos..html.len().min(pos + 300)];
+            parse_html_attr(s, "content")
+        })
+        .unwrap_or("");
+
+    let mut payload = serde_json::json!({
+        "security_hash": security_hash,
+        "intent": "entire_transfer"
+    });
+    if let Some(rec) = recipient_id {
+        payload["recipient_id"] = serde_json::json!(rec);
+    }
+
+    let api_url = format!("https://wetransfer.com/api/v4/transfers/{transfer_id}/download");
+    let mut req = client
+        .post(&api_url)
+        .header(header::REFERER, &final_url)
+        .header("x-requested-with", "XMLHttpRequest")
+        .json(&payload);
+    if !csrf.is_empty() {
+        req = req.header("x-csrf-token", csrf);
+    }
+
+    let api_resp: Value = req
+        .send()
+        .await
+        .context("WeTransfer API request failed")?
+        .json()
+        .await
+        .context("Invalid JSON from WeTransfer API")?;
+
+    let direct_link = api_resp
+        .get("direct_link")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| {
+            let msg = api_resp.get("message").and_then(|v| v.as_str()).unwrap_or("Transfer expired or requires CAPTCHA/verification");
+            anyhow!("WeTransfer did not return a direct link: {msg}")
+        })?
+        .to_string();
+
+    let hdrs = RequestHeaders {
+        user_agent: Some(BROWSER_UA.into()),
+        ..Default::default()
+    };
+    let probe = probe_url_with_headers(&direct_link, &client, &hdrs).await.ok();
+    let filename = probe
+        .as_ref()
+        .map(|p| p.suggested_filename.clone())
+        .unwrap_or_else(|| format!("wetransfer_{transfer_id}.zip"));
+
+    Ok(CloudResolveResult {
+        provider: "wetransfer".into(),
+        original_url: url.into(),
+        requires_auth: false,
+        auth_hint: None,
+        files: vec![ResolvedCloudFile {
+            direct_url: direct_link,
+            filename,
+            size_bytes: probe.as_ref().map(|p| p.total_bytes).unwrap_or(0),
+            supports_ranges: probe.as_ref().map(|p| p.supports_ranges).unwrap_or(true),
+            headers: hdrs,
+        }],
+    })
+}
+
+async fn resolve_sendgb(url: &str) -> Result<CloudResolveResult> {
+    let client = cloud_client()?;
+    let resp = client.get(url).send().await.context("Failed to reach SendGB")?;
+    let final_url = resp.url().to_string();
+    let html = resp.text().await.unwrap_or_default();
+
+    let hdrs = RequestHeaders {
+        referer: Some(final_url.clone()),
+        user_agent: Some(BROWSER_UA.into()),
+        ..Default::default()
+    };
+
+    // Look for direct download URLs or download form action in SendGB HTML
+    let mut found_urls: Vec<String> = Vec::new();
+    for needle in ["https://www.sendgb.com/download/", "https://sendgb.com/download/", "download.php?"] {
+        let mut cursor = html.as_str();
+        while let Some(pos) = cursor.find(needle) {
+            let tail = &cursor[pos..];
+            let end = tail.find(['"', '\'', ' ', '<', '>']).unwrap_or(tail.len().min(256));
+            let cand = tail[..end].replace("&amp;", "&");
+            let full = if cand.starts_with("http") {
+                cand
+            } else {
+                format!("https://www.sendgb.com/{}", cand.trim_start_matches('/'))
+            };
+            if !found_urls.contains(&full) {
+                found_urls.push(full);
+            }
+            cursor = &tail[end..];
+        }
+    }
+
+    if found_urls.is_empty() {
+        // Check if SendGB uses a form POST/GET
+        if let Some(fpos) = html.find("download") {
+            let _ = fpos;
+        }
+        bail!("Could not extract direct download link from SendGB (transfer may be expired, password-protected, or require clicking Download in browser with the Multron X Extension).");
+    }
+
+    let mut files = Vec::new();
+    for dl_url in found_urls.into_iter().take(20) {
+        let probe = probe_url_with_headers(&dl_url, &client, &hdrs).await.ok();
+        let filename = probe
+            .as_ref()
+            .map(|p| p.suggested_filename.clone())
+            .unwrap_or_else(|| filename_from_url(&dl_url, None));
+        files.push(ResolvedCloudFile {
+            direct_url: dl_url,
+            filename,
+            size_bytes: probe.as_ref().map(|p| p.total_bytes).unwrap_or(0),
+            supports_ranges: probe.as_ref().map(|p| p.supports_ranges).unwrap_or(true),
+            headers: hdrs.clone(),
+        });
+    }
+
+    Ok(CloudResolveResult {
+        provider: "sendgb".into(),
+        original_url: url.into(),
+        requires_auth: false,
+        auth_hint: None,
+        files,
+    })
+}
+
 pub async fn resolve_cloud_url(url: &str, account: Option<&CloudAccount>) -> Result<CloudResolveResult> {
     let clean = url.trim();
     let provider = detect_provider(clean);
 
     match provider {
         "google_drive" => resolve_google_drive(clean, account).await,
+        "wetransfer" => resolve_wetransfer(clean).await,
+        "sendgb" => resolve_sendgb(clean).await,
         "gofile" => resolve_gofile(clean).await,
         "dropbox" => {
             let mut parsed = url::Url::parse(clean)?;

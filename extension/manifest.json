@@ -5,6 +5,8 @@
   "description": "Send direct downloads, batch links, and supported media URLs to Multron X multi-internet desktop downloader.",
   "permissions": [
     "contextMenus",
+    "downloads",
+    "cookies",
     "storage",
     "tabs",
     "activeTab"

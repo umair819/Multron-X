@@ -1,4 +1,4 @@
-use crate::downloader::DownloadProgressEvent;
+use crate::downloader::{DownloadProgressEvent, RequestHeaders};
 use crate::media::MediaManager;
 use crate::scheduler::DownloadScheduler;
 use axum::extract::State;
@@ -26,6 +26,7 @@ pub struct AddUrlPayload {
     pub url: String,
     pub filename: Option<String>,
     pub priority: Option<i32>,
+    pub headers: Option<RequestHeaders>,
 }
 
 #[derive(Deserialize)]
@@ -108,13 +109,43 @@ async fn add_download(
     if body.url.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, ch, Json(json!({ "error": "URL is required" }))).into_response();
     }
+    let headers_in = body.headers.unwrap_or_default();
+    let has_direct_cookie = headers_in.cookie.as_deref().is_some_and(|c| !c.is_empty());
+    let provider = crate::cloud::detect_provider(&body.url);
+
+    // If browser/extension sends a cloud share page URL without direct stream headers, resolve it first
+    let (target_url, target_filename, target_headers, category) =
+        if provider != "custom" && !has_direct_cookie && !body.url.to_ascii_lowercase().contains("usercontent.google.com/download") {
+            match crate::cloud::resolve_cloud_url(&body.url, None).await {
+                Ok(res) if !res.files.is_empty() => {
+                    let f = &res.files[0];
+                    (
+                        f.direct_url.clone(),
+                        body.filename.or_else(|| Some(f.filename.clone())),
+                        f.headers.clone(),
+                        res.provider,
+                    )
+                }
+                _ => (body.url, body.filename, headers_in, "direct".into()),
+            }
+        } else {
+            (
+                body.url,
+                body.filename,
+                headers_in,
+                if provider == "custom" { "direct".into() } else { provider.into() },
+            )
+        };
+
     match state
         .scheduler
-        .enqueue_direct(
-            body.url,
-            body.filename,
+        .enqueue_direct_with_headers(
+            target_url,
+            target_filename,
             None,
             body.priority.unwrap_or(2),
+            category,
+            target_headers,
             state.on_progress.clone(),
         )
         .await

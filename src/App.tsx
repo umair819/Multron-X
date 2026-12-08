@@ -202,8 +202,8 @@ export default function App() {
     const trimmed = newUrl.trim();
     if (!trimmed) return;
 
-    // Auto-route cloud / file-transfer URLs (Google Drive, Dropbox, MediaFire, GoFile, Pixeldrain, OneDrive)
-    if (/^https?:\/\/(drive\.google\.com|drive\.usercontent\.google\.com|docs\.google\.com|www\.dropbox\.com|dropbox\.com|www\.mediafire\.com|mediafire\.com|gofile\.io|pixeldrain\.com|1drv\.ms|onedrive\.live\.com)\//i.test(trimmed)) {
+    // Auto-route cloud / file-transfer URLs (Google Drive, Takeout, WeTransfer, SendGB, Dropbox, MediaFire, GoFile, Pixeldrain, OneDrive)
+    if (/^https?:\/\/([^/]*usercontent\.google\.com|drive\.google\.com|docs\.google\.com|wetransfer\.com|we\.tl|sendgb\.com|www\.sendgb\.com|www\.dropbox\.com|dropbox\.com|www\.mediafire\.com|mediafire\.com|gofile\.io|pixeldrain\.com|1drv\.ms|onedrive\.live\.com)\//i.test(trimmed)) {
       setTab("cloud");
       setCloudUrl(trimmed);
       setNewUrl("");
@@ -863,7 +863,7 @@ export default function App() {
             <div>
               <h2 className="text-2xl font-bold text-white">File Transfer & Cloud Platforms</h2>
               <p className="text-xs text-slate-400">
-                Google Drive, Dropbox, MediaFire, GoFile, Pixeldrain, OneDrive & Auth-Protected Links
+                Google Drive (Files, Folders &amp; Takeout), WeTransfer, SendGB, Dropbox, MediaFire, GoFile, Pixeldrain, OneDrive
               </p>
             </div>
 
@@ -874,7 +874,7 @@ export default function App() {
                   required
                   value={cloudUrl}
                   onChange={(e) => setCloudUrl(e.target.value)}
-                  placeholder="Paste Google Drive, Dropbox, MediaFire, GoFile, Pixeldrain, or OneDrive link..."
+                  placeholder="Paste Google Drive, Takeout, WeTransfer, SendGB, Dropbox, MediaFire, GoFile, or OneDrive link..."
                   className="flex-1 bg-slate-900/80 border border-slate-700/80 rounded-xl px-4 py-2.5 text-sm text-white outline-none focus:border-sky-500"
                 />
                 <select
@@ -882,7 +882,7 @@ export default function App() {
                   onChange={(e) => setCloudAccountId(e.target.value)}
                   className="bg-slate-900/80 border border-slate-700/80 rounded-xl px-3 py-2.5 text-xs text-slate-200 outline-none max-w-xs"
                 >
-                  <option value="">No Account (Public Link)</option>
+                  <option value="">Auto (Public / Saved Account)</option>
                   {cloudAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.label} ({acc.provider} · {acc.authType})

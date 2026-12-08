@@ -259,9 +259,15 @@ async fn resolve_cloud_transfer(
     url: String,
     account_id: Option<String>,
 ) -> Result<CloudResolveResult, String> {
+    let provider = crate::cloud::detect_provider(&url);
     let account = match account_id.filter(|s| !s.trim().is_empty()) {
         Some(id) => state.db.get_cloud_account(&id).map_err(|e| e.to_string())?,
-        None => None,
+        None => state
+            .db
+            .list_cloud_accounts_raw()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|a| a.provider == provider),
     };
     resolve_cloud_url(&url, account.as_ref())
         .await

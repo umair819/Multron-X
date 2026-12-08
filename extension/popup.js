@@ -1,4 +1,13 @@
 const statusEl = document.getElementById("status");
+const autoEl = document.getElementById("autoIntercept");
+
+chrome.storage.local.get(["mxAutoIntercept"], (res) => {
+  autoEl.checked = res.mxAutoIntercept !== false;
+});
+
+autoEl.addEventListener("change", () => {
+  chrome.storage.local.set({ mxAutoIntercept: autoEl.checked });
+});
 
 chrome.runtime.sendMessage({ type: "MX_HEALTH" }, (res) => {
   if (res && res.ok) {

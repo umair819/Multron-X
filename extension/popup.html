@@ -5,7 +5,8 @@
   <style>
     body { width: 300px; font-family: system-ui, sans-serif; background: #0b1120; color: #e2e8f0; margin: 0; padding: 14px; }
     h2 { margin: 0 0 8px; font-size: 15px; color: #38bdf8; }
-    .status { font-size: 12px; margin-bottom: 12px; color: #94a3b8; }
+    .status { font-size: 12px; margin-bottom: 10px; color: #94a3b8; }
+    .toggle { display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 12px; color: #cbd5e1; cursor: pointer; }
     button { width: 100%; padding: 9px 12px; border: none; border-radius: 10px; font-weight: 700; font-size: 12px; cursor: pointer; margin-bottom: 8px; }
     .primary { background: #0ea5e9; color: #020617; }
     .secondary { background: #1e293b; color: #e2e8f0; }
@@ -14,6 +15,10 @@
 <body>
   <h2>Multron X</h2>
   <div id="status" class="status">Checking desktop bridge...</div>
+  <label class="toggle">
+    <input id="autoIntercept" type="checkbox" checked />
+    <span>Auto-capture Google Drive, WeTransfer, SendGB &amp; files</span>
+  </label>
   <button id="sendCurrent" class="primary">Download Current Page / URL</button>
   <button id="sendBatch" class="secondary">Send Detected Page Links (Batch)</button>
   <button id="openOptions" class="secondary">Configure Pairing Token</button>
