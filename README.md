@@ -29,6 +29,7 @@ npm run tauri build
 ---
 
 ## License & Attribution
+- Developed by **[TechBrain](https://tech-brain.duckdns.org/)**.
 - Licensed under **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE).
 - Third-party attributions & dependency audit: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and [LICENSING_AUDIT.md](LICENSING_AUDIT.md).
 - Multron X is an independent derivative project and is not an official build of the Multron Community.

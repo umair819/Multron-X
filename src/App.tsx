@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   Activity,
   ArrowDownToLine,
@@ -466,7 +467,18 @@ export default function App() {
             </div>
           </div>
           <div className="text-center text-[11px] text-slate-500 font-medium">
-            Powered by <span className="text-sky-400 font-semibold">TechBrain</span>
+            Powered by{" "}
+            <a
+              href="https://tech-brain.duckdns.org/"
+              onClick={(e) => {
+                e.preventDefault();
+                openUrl("https://tech-brain.duckdns.org/");
+              }}
+              className="text-sky-400 hover:text-sky-300 hover:underline font-semibold cursor-pointer"
+              title="https://tech-brain.duckdns.org/"
+            >
+              TechBrain
+            </a>
           </div>
         </div>
       </aside>
@@ -1409,7 +1421,19 @@ export default function App() {
 
               <div className="pt-4 border-t border-slate-800 text-xs text-slate-400 space-y-1">
                 <div className="font-bold text-white">Multron X v0.1.0</div>
-                <div className="text-sky-400 font-semibold">Developed by TechBrain</div>
+                <div>
+                  Developed by{" "}
+                  <a
+                    href="https://tech-brain.duckdns.org/"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      openUrl("https://tech-brain.duckdns.org/");
+                    }}
+                    className="text-sky-400 hover:text-sky-300 hover:underline font-semibold cursor-pointer"
+                  >
+                    TechBrain (tech-brain.duckdns.org)
+                  </a>
+                </div>
                 <div>Licensed under GPL-3.0-or-later.</div>
                 <div>Built with components/concepts from Conflux (MIT/Apache-2.0) and Multron Download Manager (GPL-3.0-or-later).</div>
               </div>
