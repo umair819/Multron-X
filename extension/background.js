@@ -17,7 +17,35 @@ const CLOUD_HOSTS = [
   "sharepoint.com",
 ];
 
-const CAPTURE_EXT = /\.(zip|rar|7z|tar|gz|xz|exe|msi|iso|img|dmg|apk|mp4|mkv|webm|mp3|flac|wav|bin|pdf)(\?|$)/i;
+const CAPTURE_EXT = /\.(zip|rar|7z|tar|gz|xz|exe|msi|iso|img|dmg|apk|mp4|mkv|webm|mp3|flac|wav|bin|pdf)(\?|$|#)/i;
+
+function extractFragmentFilename(rawUrl) {
+  try {
+    const hash = new URL(rawUrl).hash || "";
+    const m = hash.match(/(?:^|[#&])download=([^&]+)/i);
+    if (m && m[1]) {
+      return decodeURIComponent(m[1].replace(/\+/g, " "));
+    }
+  } catch {
+    // ignore invalid URL
+  }
+  return null;
+}
+
+function notifyUser(title, message) {
+  try {
+    if (chrome.notifications) {
+      chrome.notifications.create({
+        type: "basic",
+        iconUrl: "icons/128.png",
+        title,
+        message: String(message || "").slice(0, 240),
+      });
+    }
+  } catch {
+    // ignore notification errors
+  }
+}
 
 async function getConfig() {
   const res = await chrome.storage.local.get(["mxPort", "mxToken", "mxAutoIntercept"]);
@@ -108,6 +136,9 @@ chrome.downloads.onCreated.addListener(async (item) => {
     const parts = item.filename.split(/[/\\]/);
     baseName = parts[parts.length - 1] || null;
   }
+  if (!baseName) {
+    baseName = extractFragmentFilename(targetUrl);
+  }
 
   try {
     await chrome.downloads.cancel(item.id);
@@ -133,11 +164,18 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const targetUrl = info.linkUrl || info.srcUrl;
-  if (!targetUrl) return;
+  if (!targetUrl) {
+    notifyUser("Multron X", "No downloadable link or media URL found at cursor.");
+    return;
+  }
+  const fragName = extractFragmentFilename(targetUrl);
   try {
-    await sendUrlToMultronX(targetUrl, null, tab?.url || null);
+    const res = await sendUrlToMultronX(targetUrl, fragName, tab?.url || null);
+    const fname = res?.download?.filename || fragName || "Download started";
+    notifyUser("Multron X — Added", fname);
   } catch (err) {
     console.error("Multron X send error:", err.message);
+    notifyUser("Multron X — Failed", err.message || "Could not send link to Multron X.");
   }
 });
 

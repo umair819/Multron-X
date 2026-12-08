@@ -37,6 +37,8 @@ pub struct RequestHeaders {
     pub user_agent: Option<String>,
 }
 
+const DEFAULT_BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 fn apply_request_headers(
     mut req: reqwest::RequestBuilder,
     hdrs: &RequestHeaders,
@@ -50,9 +52,12 @@ fn apply_request_headers(
     if let Some(referer) = hdrs.referer.as_deref().filter(|s| !s.is_empty()) {
         req = req.header(header::REFERER, referer);
     }
-    if let Some(ua) = hdrs.user_agent.as_deref().filter(|s| !s.is_empty()) {
-        req = req.header(header::USER_AGENT, ua);
-    }
+    let ua = hdrs
+        .user_agent
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_BROWSER_UA);
+    req = req.header(header::USER_AGENT, ua);
     req
 }
 
@@ -107,6 +112,26 @@ pub fn sanitize_filename(raw: &str) -> String {
     }
 }
 
+fn decode_percent(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
 pub fn filename_from_url(url: &str, content_disposition: Option<&str>) -> String {
     if let Some(cd) = content_disposition {
         for part in cd.split(';') {
@@ -114,14 +139,24 @@ pub fn filename_from_url(url: &str, content_disposition: Option<&str>) -> String
             if let Some(rest) = p.strip_prefix("filename=").or_else(|| p.strip_prefix("FILENAME=")) {
                 let unquoted = rest.trim_matches('"').trim_matches('\'');
                 if !unquoted.is_empty() {
-                    return sanitize_filename(unquoted);
+                    return sanitize_filename(&decode_percent(unquoted));
                 }
             }
         }
     }
     if let Ok(parsed) = url::Url::parse(url) {
+        if let Some(frag) = parsed.fragment() {
+            for part in frag.split('&') {
+                if let Some(val) = part.strip_prefix("download=").or_else(|| part.strip_prefix("DOWNLOAD=")) {
+                    let decoded = decode_percent(val);
+                    if !decoded.trim().is_empty() {
+                        return sanitize_filename(&decoded);
+                    }
+                }
+            }
+        }
         if let Some(seg) = parsed.path_segments().and_then(|mut s| s.rfind(|x| !x.is_empty())) {
-            return sanitize_filename(seg);
+            return sanitize_filename(&decode_percent(seg));
         }
     }
     "download.bin".to_string()
@@ -155,12 +190,30 @@ pub async fn probe_url_with_headers(
         client.get(url).header(header::RANGE, "bytes=0-0"),
         headers,
     );
-    let resp = req
+    let mut resp = req
         .send()
         .await
         .context("Failed to connect to remote server")?;
 
+    // Some streaming/CDN servers reject Range: bytes=0-0 with 400/403/405/416/501; fallback to plain GET.
+    if matches!(
+        resp.status(),
+        StatusCode::BAD_REQUEST
+            | StatusCode::FORBIDDEN
+            | StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::RANGE_NOT_SATISFIABLE
+            | StatusCode::NOT_IMPLEMENTED
+    ) {
+        resp = apply_request_headers(client.get(url), headers)
+            .send()
+            .await
+            .context("Failed to connect to remote server")?;
+    }
+
     let status = resp.status();
+    if status.as_u16() == 509 {
+        bail!("Server returned HTTP 509 (Bandwidth/connection limit exceeded or expired stream token)");
+    }
     if !status.is_success() && status != StatusCode::PARTIAL_CONTENT {
         bail!("Server returned HTTP {}", status);
     }
@@ -169,7 +222,11 @@ pub async fn probe_url_with_headers(
         .headers()
         .get(header::CONTENT_DISPOSITION)
         .and_then(|v| v.to_str().ok());
-    let suggested_filename = filename_from_url(resp.url().as_str(), cd);
+    let suggested_filename = if cd.is_none() && url.contains("#download=") {
+        filename_from_url(url, None)
+    } else {
+        filename_from_url(resp.url().as_str(), cd)
+    };
     let etag = resp
         .headers()
         .get(header::ETAG)
