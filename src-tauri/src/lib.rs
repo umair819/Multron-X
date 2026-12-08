@@ -173,11 +173,6 @@ async fn start_media_download(
     include_subtitles: bool,
 ) -> Result<MediaDownloadTask, String> {
     let dir = state.scheduler.get_default_dir().join("Media");
-    let src_ip = state
-        .network
-        .active_download_adapters()
-        .first()
-        .map(|a| a.ip.clone());
     state
         .media
         .start_download(
@@ -187,7 +182,7 @@ async fn start_media_download(
             audio_only,
             include_subtitles,
             dir,
-            src_ip,
+            None,
         )
         .map_err(|e| e.to_string())
 }

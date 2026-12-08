@@ -852,6 +852,7 @@ export default function App() {
                       </button>
                     )}
                   </div>
+                  {t.error && <div className="text-xs text-rose-400 break-words">{t.error}</div>}
                 </div>
               ))}
             </div>

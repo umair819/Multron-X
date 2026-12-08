@@ -154,12 +154,26 @@ impl MediaManager {
         c
     }
 
+    fn find_js_runtime_arg(&self) -> Option<String> {
+        if let Some(deno) = self.find_binary("deno") {
+            return Some(format!("deno:{}", deno.display()));
+        }
+        if let Some(node) = self.find_binary("node") {
+            return Some(format!("node:{}", node.display()));
+        }
+        None
+    }
+
     pub async fn extract_info(&self, url: &str) -> Result<MediaInfo> {
         let ytdlp = self
             .find_binary("yt-dlp")
             .ok_or_else(|| anyhow!("yt-dlp is not installed. Click 'Install yt-dlp' in Video Downloader or Settings."))?;
 
-        let output = Self::cmd_for(&ytdlp)
+        let mut cmd = Self::cmd_for(&ytdlp);
+        if let Some(js_rt) = self.find_js_runtime_arg() {
+            cmd.args(["--js-runtimes", &js_rt]);
+        }
+        let output = cmd
             .args(["--dump-single-json", "--no-warnings", "--flat-playlist", url])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -278,6 +292,7 @@ impl MediaManager {
             .find_binary("yt-dlp")
             .ok_or_else(|| anyhow!("yt-dlp is not installed"))?;
         let ffmpeg = self.find_binary("ffmpeg");
+        let js_runtime = self.find_js_runtime_arg();
         std::fs::create_dir_all(&save_dir)?;
 
         let id = uuid::Uuid::new_v4().to_string();
@@ -304,6 +319,9 @@ impl MediaManager {
         tauri::async_runtime::spawn(async move {
             let mut cmd = Self::cmd_for(&ytdlp);
             cmd.arg("--newline").arg("--no-warnings");
+            if let Some(js_rt) = js_runtime.as_deref() {
+                cmd.args(["--js-runtimes", js_rt]);
+            }
             let has_ffmpeg = ffmpeg.is_some();
             if let Some(ff) = ffmpeg {
                 if let Some(parent) = ff.parent() {
@@ -311,6 +329,9 @@ impl MediaManager {
                 }
             }
             if let Some(ip) = source_ip.filter(|s| !s.trim().is_empty()) {
+                if ip.contains('.') {
+                    cmd.arg("-4");
+                }
                 cmd.arg("--source-address").arg(ip);
             }
             if audio_only {
@@ -346,6 +367,23 @@ impl MediaManager {
             };
 
             let stdout = child.stdout.take();
+            let stderr = child.stderr.take();
+            let err_handle = tokio::spawn(async move {
+                let mut collected = Vec::new();
+                if let Some(err) = stderr {
+                    let mut lines = BufReader::new(err).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if !line.trim().is_empty() {
+                            collected.push(line);
+                            if collected.len() > 8 {
+                                collected.remove(0);
+                            }
+                        }
+                    }
+                }
+                collected.join(" | ")
+            });
+
             if let Some(out) = stdout {
                 let mut lines = BufReader::new(out).lines();
                 loop {
@@ -375,6 +413,7 @@ impl MediaManager {
             }
 
             let status = child.wait().await;
+            let stderr_msg = err_handle.await.unwrap_or_default();
             this.tokens.lock().remove(&id);
             let mut tasks = this.tasks.lock();
             if let Some(t) = tasks.iter_mut().find(|x| x.id == id) {
@@ -383,9 +422,14 @@ impl MediaManager {
                 } else if matches!(status, Ok(s) if s.success()) {
                     t.status = "completed".into();
                     t.percent = 100.0;
+                    t.error = None;
                 } else {
                     t.status = "failed".into();
-                    t.error = Some("yt-dlp exited with an error".into());
+                    t.error = Some(if stderr_msg.is_empty() {
+                        "yt-dlp exited with an error".into()
+                    } else {
+                        stderr_msg
+                    });
                 }
             }
         });
