@@ -96,6 +96,31 @@ async fn options_handler(headers: HeaderMap) -> Response {
     (StatusCode::NO_CONTENT, cors_headers(origin)).into_response()
 }
 
+fn is_social_media_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw.trim()) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    const MEDIA_HOSTS: &[&str] = &[
+        "youtube.com",
+        "youtu.be",
+        "tiktok.com",
+        "instagram.com",
+        "facebook.com",
+        "fb.watch",
+        "x.com",
+        "twitter.com",
+        "vimeo.com",
+        "dailymotion.com",
+        "reddit.com",
+    ];
+    MEDIA_HOSTS
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
 async fn add_download(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -109,6 +134,41 @@ async fn add_download(
     if body.url.trim().is_empty() {
         return (StatusCode::BAD_REQUEST, ch, Json(json!({ "error": "URL is required" }))).into_response();
     }
+
+    // Route YouTube / social video pages to yt-dlp instead of downloading raw HTML
+    if is_social_media_url(&body.url) {
+        let title = match state.media.extract_info(&body.url).await {
+            Ok(info) => info.title,
+            Err(_) => body
+                .filename
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "Video Download".to_string()),
+        };
+        let save_dir = state.scheduler.get_default_dir();
+        return match state.media.start_download(
+            body.url,
+            title.clone(),
+            "bv*+ba/b".to_string(),
+            false,
+            false,
+            save_dir,
+            None,
+        ) {
+            Ok(task) => (
+                StatusCode::OK,
+                ch,
+                Json(json!({
+                    "ok": true,
+                    "media": task,
+                    "download": { "filename": title }
+                })),
+            )
+                .into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, ch, Json(json!({ "error": e.to_string() }))).into_response(),
+        };
+    }
+
     let headers_in = body.headers.unwrap_or_default();
     let has_direct_cookie = headers_in.cookie.as_deref().is_some_and(|c| !c.is_empty());
     let provider = crate::cloud::detect_provider(&body.url);
